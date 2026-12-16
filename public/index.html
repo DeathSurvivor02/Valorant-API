@@ -151,12 +151,16 @@
 
     .search-form {
       display: grid;
-      grid-template-columns: 1fr 170px 110px auto;
+      grid-template-columns: 1fr 140px 165px 95px auto;
       gap: 12px;
       align-items: end;
     }
 
-    @media (max-width: 768px) {
+    @media (max-width: 900px) {
+      .search-form { grid-template-columns: 1fr 1fr; }
+    }
+
+    @media (max-width: 600px) {
       .search-form { grid-template-columns: 1fr; }
     }
 
@@ -402,6 +406,8 @@
 
     .result-win { color: var(--green); font-weight: 600; }
     .result-loss { color: var(--accent); font-weight: 600; }
+    .result-draw { color: var(--amber); font-weight: 600; }
+    .result-neutral { color: var(--muted); font-weight: 600; }
     .mono { font-family: var(--font-mono); }
 
     .sandbox-controls {
@@ -483,18 +489,34 @@
       <form class="search-form" id="lookup-form">
         <div class="field">
           <label for="riot-id">Riot ID (Name#Tag)</label>
-          <input id="riot-id" type="text" value="TenZ#SEN" placeholder="e.g. TenZ#SEN" required />
+          <input id="riot-id" type="text" value="DeathSurviver#Death" placeholder="e.g. DeathSurviver#Death" required />
         </div>
         <div class="field">
           <label for="region">Region</label>
           <select id="region">
-            <option value="auto" selected>Auto (Detect)</option>
-            <option value="na">NA</option>
+            <option value="auto">Auto (Detect)</option>
+            <option value="na" selected>NA</option>
             <option value="eu">EU</option>
             <option value="ap">AP</option>
             <option value="kr">KR</option>
             <option value="latam">LATAM</option>
             <option value="br">BR</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="match-mode">Game Mode</label>
+          <select id="match-mode">
+            <option value="all" selected>All Modes</option>
+            <option value="competitive">Competitive</option>
+            <option value="unrated">Unrated</option>
+            <option value="deathmatch">Deathmatch</option>
+            <option value="teamdeathmatch">Team Deathmatch</option>
+            <option value="swiftplay">Swiftplay</option>
+            <option value="spikerush">Spike Rush</option>
+            <option value="premier">Premier</option>
+            <option value="escalation">Escalation</option>
+            <option value="replication">Replication</option>
+            <option value="custom">Custom</option>
           </select>
         </div>
         <div class="field">
@@ -540,7 +562,7 @@
         <button class="btn-ghost" data-endpoint="info" type="button">GET /api</button>
       </div>
       <div class="endpoint-bar">
-        <span id="inspector-url">/api/player/TenZ/SEN?region=auto</span>
+        <span id="inspector-url">/api/player/DeathSurviver/Death?region=na</span>
         <span id="inspector-status" style="color: var(--green);">HTTP 200</span>
       </div>
       <pre id="inspector-json">{}</pre>
@@ -557,7 +579,7 @@
       const cleaned = (raw || '').trim();
       const idx = cleaned.lastIndexOf('#');
       if (idx <= 0 || idx === cleaned.length - 1) {
-        return { name: 'TenZ', tag: 'SEN' };
+        return { name: 'DeathSurviver', tag: 'Death' };
       }
       return {
         name: cleaned.slice(0, idx).trim(),
@@ -676,12 +698,29 @@
       countEl.textContent = `${data.matches.length} MATCHES • ${(data.region || '').toUpperCase()}`;
       if (data.matches.length === 0) {
         summaryEl.style.display = 'none';
-        container.innerHTML = '<p style="color: var(--muted); font-size: 13px;">No recent matches found for this region.</p>';
+        container.innerHTML = '<p style="color: var(--muted); font-size: 13px;">No recent matches found for this mode and region.</p>';
         return;
       }
 
-      const wins = data.matches.filter((m) => m.result === 'Victory').length;
-      const winRate = Math.round((wins / data.matches.length) * 100);
+      const teamMatches = data.matches.filter(
+        (m) => m.placement == null && (m.result === 'Victory' || m.result === 'Defeat' || m.result === 'Draw')
+      );
+      const ffaMatches = data.matches.filter((m) => m.placement != null);
+
+      let winBoxLabel = 'Win Rate';
+      let winBoxValue = '—';
+      if (teamMatches.length > 0) {
+        const wins = teamMatches.filter((m) => m.result === 'Victory').length;
+        const winRate = Math.round((wins / teamMatches.length) * 100);
+        winBoxValue = `${winRate}% (${wins}/${teamMatches.length})`;
+      } else if (ffaMatches.length > 0) {
+        winBoxLabel = 'Avg Place';
+        const avgPlace = (
+          ffaMatches.reduce((acc, m) => acc + m.placement, 0) / ffaMatches.length
+        ).toFixed(1);
+        winBoxValue = `#${avgPlace}`;
+      }
+
       const totalKills = data.matches.reduce((acc, m) => acc + (m.stats?.kills || 0), 0);
       const totalDeaths = data.matches.reduce((acc, m) => acc + (m.stats?.deaths || 0), 0);
       const avgKd = totalDeaths > 0 ? (totalKills / totalDeaths).toFixed(2) : totalKills.toFixed(2);
@@ -693,8 +732,8 @@
       summaryEl.style.display = 'grid';
       summaryEl.innerHTML = `
         <div class="stat-box">
-          <div class="stat-label">Win Rate</div>
-          <div class="stat-value">${winRate}% (${wins}/${data.matches.length})</div>
+          <div class="stat-label">${winBoxLabel}</div>
+          <div class="stat-value">${winBoxValue}</div>
         </div>
         <div class="stat-box">
           <div class="stat-label">Avg K/D</div>
@@ -711,12 +750,32 @@
       `;
 
       const rows = data.matches.map((m) => {
-        const resultClass = m.result === 'Victory' ? 'result-win' : m.result === 'Defeat' ? 'result-loss' : '';
-        const rounds = m.roundsWon != null && m.roundsLost != null ? `${m.roundsWon}-${m.roundsLost}` : '—';
+        const isFfa = m.placement != null;
+        let resultClass = 'result-neutral';
+        let resultHtml = '—';
+
+        if (isFfa) {
+          resultClass = m.placement === 1 ? 'result-win' : 'result-neutral';
+          const placeLabel = m.placement === 1 ? '1st' : `#${m.placement}`;
+          const totalLabel = m.totalPlayers ? ` / ${m.totalPlayers}` : '';
+          resultHtml = `${placeLabel}<span class="mono" style="color: var(--muted); font-weight: 400;">${totalLabel}</span>`;
+        } else {
+          resultClass =
+            m.result === 'Victory'
+              ? 'result-win'
+              : m.result === 'Defeat'
+                ? 'result-loss'
+                : m.result === 'Draw'
+                  ? 'result-draw'
+                  : 'result-neutral';
+          const rounds = m.roundsWon != null && m.roundsLost != null ? `${m.roundsWon}-${m.roundsLost}` : '—';
+          resultHtml = `${m.result || '—'} <span class="mono" style="color: var(--muted); font-weight: 400;">(${rounds})</span>`;
+        }
+
         const kda = m.stats ? `${m.stats.kills}/${m.stats.deaths}/${m.stats.assists}` : '—';
         const hs = m.stats?.headshotPct != null ? `${m.stats.headshotPct}%` : '—';
         const acs = m.stats?.acs ?? '—';
-        const dmg = m.stats?.damageMade ?? '—';
+        const dmg = typeof m.stats?.damageMade === 'number' ? m.stats.damageMade.toLocaleString() : '—';
         const agentImg = m.agentIcon
           ? `<img class="agent-icon" src="${m.agentIcon}" alt="${m.agent || ''}" onerror="this.style.display='none'" />`
           : '';
@@ -728,7 +787,7 @@
               <div class="mono" style="font-size: 11px; color: var(--muted);">${m.mode || '—'} • ${formatDuration(m.durationSeconds)}</div>
             </td>
             <td><div class="agent-cell">${agentImg}<span>${m.agent || '—'}</span></div></td>
-            <td class="${resultClass}">${m.result || '—'} <span class="mono" style="color: var(--muted); font-weight: 400;">(${rounds})</span></td>
+            <td class="${resultClass}">${resultHtml}</td>
             <td class="mono">${kda} <span style="color: var(--muted); font-size: 11px;">(${m.stats?.kd ?? '—'})</span></td>
             <td class="mono">${acs}</td>
             <td class="mono">${hs}</td>
@@ -742,14 +801,14 @@
         <table>
           <thead>
             <tr>
-              <th>Map / Mode</th>
-              <th>Agent</th>
-              <th>Result</th>
-              <th>K / D / A (K/D)</th>
-              <th>ACS</th>
-              <th>HS%</th>
-              <th>DMG</th>
-              <th>Server</th>
+              <th scope="col">Map / Mode</th>
+              <th scope="col">Agent</th>
+              <th scope="col">Result</th>
+              <th scope="col">K / D / A (K/D)</th>
+              <th scope="col">ACS</th>
+              <th scope="col">HS%</th>
+              <th scope="col">DMG</th>
+              <th scope="col">Server</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -784,10 +843,12 @@
 
       const { name, tag } = parseRiotId(document.getElementById('riot-id').value);
       const region = document.getElementById('region').value;
+      const mode = document.getElementById('match-mode').value;
       const size = document.getElementById('match-size').value || 5;
 
+      const modeParam = mode && mode !== 'all' ? `&mode=${encodeURIComponent(mode)}` : '';
       const playerUrl = `/api/player/${encodeURIComponent(name)}/${encodeURIComponent(tag)}?region=${encodeURIComponent(region)}`;
-      const matchesUrl = `/api/matches/${encodeURIComponent(name)}/${encodeURIComponent(tag)}?region=${encodeURIComponent(region)}&size=${encodeURIComponent(size)}`;
+      const matchesUrl = `/api/matches/${encodeURIComponent(name)}/${encodeURIComponent(tag)}?region=${encodeURIComponent(region)}&size=${encodeURIComponent(size)}${modeParam}`;
 
       try {
         const [playerRes, matchesRes] = await Promise.all([
@@ -808,6 +869,10 @@
       runLookup();
     });
 
+    document.getElementById('match-mode').addEventListener('change', () => {
+      runLookup();
+    });
+
     document.querySelectorAll('[data-endpoint]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         document.querySelectorAll('[data-endpoint]').forEach((b) => b.classList.remove('active'));
@@ -816,11 +881,13 @@
 
         const { name, tag } = parseRiotId(document.getElementById('riot-id').value);
         const region = document.getElementById('region').value;
+        const mode = document.getElementById('match-mode').value;
         const size = document.getElementById('match-size').value || 5;
+        const modeParam = mode && mode !== 'all' ? `&mode=${encodeURIComponent(mode)}` : '';
 
         const urls = {
           player: `/api/player/${encodeURIComponent(name)}/${encodeURIComponent(tag)}?region=${encodeURIComponent(region)}`,
-          matches: `/api/matches/${encodeURIComponent(name)}/${encodeURIComponent(tag)}?region=${encodeURIComponent(region)}&size=${encodeURIComponent(size)}`,
+          matches: `/api/matches/${encodeURIComponent(name)}/${encodeURIComponent(tag)}?region=${encodeURIComponent(region)}&size=${encodeURIComponent(size)}${modeParam}`,
           health: '/api/health',
           info: '/api'
         };
