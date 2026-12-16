@@ -22,17 +22,20 @@ Notes:
 ## Endpoints
 
 * `GET /` - Serves the standalone web UI (`public/index.html`)
-* `GET /api` - API overview: provider, mode (`live` or `demo`) and endpoint list
-* `GET /api/health` - `{ status, mode, provider, timestamp }`, where `mode` is `live` or `demo` and `provider` is `henrik`, `riot` or `demo`
+* `GET /api` - API overview: provider, mode (`live` or `demo`), default player, and endpoint list
+* `GET /api/health` - `{ status, mode, provider, defaultPlayer, timestamp }`, where `mode` is `live` or `demo` and `provider` is `henrik`, `riot` or `demo`
+* `GET /api/player` - Default player profile (`DeathSurviver#Death`, configurable via `.env`)
 * `GET /api/player/:name/:tag` - Player profile (see the table above)
+* `GET /api/matches` - Default player recent matches
 * `GET /api/matches/:name/:tag` - Recent matches (see the table above)
 
 Query parameters:
 
 | Parameter | Applies to | Default | Behaviour |
 | :--- | :--- | :--- | :--- |
-| `region` | player, matches | `na` | In `henrik` mode, `/player` uses the region reported by the account lookup, and `/matches` does the same when `region=auto`. Otherwise the value is passed through. |
+| `region` | player, matches | `na` | In `henrik` mode, `/player` uses the region reported by the account lookup, and `/matches` does the same when `region=auto`. `na1` is normalized to `na`. |
 | `size` | matches | `5` | Number of matches, clamped to 1-10 |
+| `mode` | matches | `all` | Filter matches by game mode (`competitive`, `unrated`, `deathmatch`, `teamdeathmatch`, `swiftplay`, `spikerush`, `premier`, `escalation`, `replication`, `snowball`, `custom`). |
 
 Upstream calls time out after 8 seconds and return HTTP 504. Other upstream errors keep their status code, except 401 and 403, which are returned as 502. There is no rate limiting or caching in this service, so the upstream provider's own limits apply.
 
@@ -50,6 +53,10 @@ Requires Node.js 18 or newer (the service uses the built-in `fetch`).
    HENRIK_API_KEY=your_henrikdev_api_key
    # or
    RIOT_API_KEY=your_riot_api_key
+   # optional default player (defaults to DeathSurviver#Death in na)
+   DEFAULT_PLAYER_NAME=DeathSurviver
+   DEFAULT_PLAYER_TAG=Death
+   DEFAULT_PLAYER_REGION=na
    # optional, defaults to 3000
    PORT=3000
    ```

@@ -11,6 +11,40 @@ const RIOT_ACCOUNT_BASE_URL = 'https://americas.api.riotgames.com';
 const RIOT_VAL_BASE_URL = 'https://na.api.riotgames.com';
 const UPSTREAM_TIMEOUT_MS = 8000;
 
+const ALLOWED_MATCH_MODES = new Set([
+  'competitive',
+  'unrated',
+  'deathmatch',
+  'swiftplay',
+  'spikerush',
+  'escalation',
+  'replication',
+  'newmap',
+  'snowball',
+  'premier',
+  'teamdeathmatch',
+  'custom'
+]);
+
+function normalizeRegion(raw, fallback = 'na') {
+  const value = (raw || '').toString().trim().toLowerCase();
+  if (!value) return fallback;
+  if (value === 'na1') return 'na';
+  return value;
+}
+
+function getDefaultPlayer() {
+  return {
+    name: (process.env.DEFAULT_PLAYER_NAME || 'DeathSurviver').trim(),
+    tag: (process.env.DEFAULT_PLAYER_TAG || 'Death').trim(),
+    region: normalizeRegion(process.env.DEFAULT_PLAYER_REGION || 'na')
+  };
+}
+
+function isFreeForAllMode(mode) {
+  return typeof mode === 'string' && mode.trim().toLowerCase() === 'deathmatch';
+}
+
 app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -91,7 +125,7 @@ function extractRecentActs(bySeason) {
     }));
 }
 
-function computeMatchStats(target, totalRounds) {
+function computeMatchStats(target, totalRounds, { isFfa = false } = {}) {
   const s = target?.stats;
   if (!s) return null;
   const kills = s.kills ?? 0;
@@ -102,20 +136,22 @@ function computeMatchStats(target, totalRounds) {
   const bodyshots = s.bodyshots ?? 0;
   const legshots = s.legshots ?? 0;
   const totalShots = headshots + bodyshots + legshots;
+  const damageMade = target?.damage_made ?? s.damage_made ?? null;
+  const damageReceived = target?.damage_received ?? s.damage_received ?? null;
 
   return {
     kills,
     deaths,
     assists,
     score,
-    acs: totalRounds > 0 ? Math.round(score / totalRounds) : null,
+    acs: !isFfa && totalRounds > 0 ? Math.round(score / totalRounds) : null,
     kd: deaths > 0 ? Number((kills / deaths).toFixed(2)) : kills,
     headshots,
     bodyshots,
     legshots,
     headshotPct: totalShots > 0 ? Number(((headshots / totalShots) * 100).toFixed(1)) : null,
-    damageMade: s.damage_made ?? null,
-    damageReceived: s.damage_received ?? null
+    damageMade,
+    damageReceived
   };
 }
 
@@ -238,14 +274,18 @@ app.get('/', (req, res) => {
 
 app.get('/api', (req, res) => {
   const { provider } = getApiConfig();
+  const defaultPlayer = getDefaultPlayer();
   res.json({
     message: 'Welcome to the Valorant API',
     mode: provider === 'demo' ? 'demo' : 'live',
     provider,
+    defaultPlayer,
     endpoints: {
       health: '/api/health',
+      defaultPlayer: '/api/player',
+      defaultMatches: '/api/matches?size=5',
       player: '/api/player/:name/:tag?region=na',
-      matches: '/api/matches/:name/:tag?region=na&size=5'
+      matches: '/api/matches/:name/:tag?region=na&size=5&mode=all'
     }
   });
 });
@@ -256,15 +296,16 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     mode: provider === 'demo' ? 'demo' : 'live',
     provider,
+    defaultPlayer: getDefaultPlayer(),
     timestamp: new Date().toISOString()
   });
 });
 
-// Player profile & rank
-app.get('/api/player/:name/:tag', async (req, res) => {
-  const name = req.params.name?.trim();
-  const tag = req.params.tag?.trim();
-  const region = (req.query.region || 'na').toString().trim().toLowerCase();
+async function handlePlayerRequest(req, res) {
+  const defaults = getDefaultPlayer();
+  const name = (req.params.name || defaults.name).trim();
+  const tag = (req.params.tag || defaults.tag).trim();
+  const region = normalizeRegion(req.query.region || defaults.region);
 
   if (!name || !tag) {
     return res.status(400).json({ error: 'Both name and tag parameters are required.' });
@@ -346,14 +387,16 @@ app.get('/api/player/:name/:tag', async (req, res) => {
   } catch (err) {
     return handleUpstreamError(res, err, 'fetch player profile');
   }
-});
+}
 
-// Recent matches
-app.get('/api/matches/:name/:tag', async (req, res) => {
-  const name = req.params.name?.trim();
-  const tag = req.params.tag?.trim();
-  const region = (req.query.region || 'na').toString().trim().toLowerCase();
+async function handleMatchesRequest(req, res) {
+  const defaults = getDefaultPlayer();
+  const name = (req.params.name || defaults.name).trim();
+  const tag = (req.params.tag || defaults.tag).trim();
+  const region = normalizeRegion(req.query.region || defaults.region);
   const size = Math.min(Math.max(parseInt(req.query.size, 10) || 5, 1), 10);
+  const rawMode = (req.query.mode || '').toString().trim().toLowerCase();
+  const modeFilter = rawMode && rawMode !== 'all' && ALLOWED_MATCH_MODES.has(rawMode) ? rawMode : null;
 
   if (!name || !tag) {
     return res.status(400).json({ error: 'Both name and tag parameters are required.' });
@@ -361,7 +404,14 @@ app.get('/api/matches/:name/:tag', async (req, res) => {
 
   const config = getApiConfig();
   if (config.provider === 'demo') {
-    return res.json(buildDemoMatches(name, tag, region));
+    const demo = buildDemoMatches(name, tag, region);
+    if (modeFilter) {
+      demo.matches = demo.matches.filter(
+        (m) => (m.mode || '').toLowerCase().replace(/\s+/g, '') === modeFilter
+      );
+      demo.count = demo.matches.length;
+    }
+    return res.json(demo);
   }
 
   const encodedName = encodeURIComponent(name);
@@ -379,8 +429,9 @@ app.get('/api/matches/:name/:tag', async (req, res) => {
         resolvedRegion = accountRes?.data?.region || 'na';
       }
 
+      const modeQuery = modeFilter ? `&mode=${encodeURIComponent(modeFilter)}` : '';
       const matchRes = await fetchJson(
-        `${HENRIK_BASE_URL}/v3/matches/${encodeURIComponent(resolvedRegion)}/${encodedName}/${encodedTag}?size=${size}`,
+        `${HENRIK_BASE_URL}/v3/matches/${encodeURIComponent(resolvedRegion)}/${encodedName}/${encodedTag}?size=${size}${modeQuery}`,
         headers
       );
       const rawMatches = Array.isArray(matchRes?.data) ? matchRes.data : [];
@@ -392,12 +443,53 @@ app.get('/api/matches/:name/:tag', async (req, res) => {
             p.name?.toLowerCase() === name.toLowerCase() &&
             p.tag?.toLowerCase() === tag.toLowerCase()
         );
-        const teamKey = target?.team?.toLowerCase();
-        const teamInfo = teamKey && m.teams ? m.teams[teamKey] : null;
-        const roundsWon = teamInfo?.rounds_won ?? null;
-        const roundsLost = teamInfo?.rounds_lost ?? null;
-        const totalRounds =
-          typeof roundsWon === 'number' && typeof roundsLost === 'number'
+        const matchMode = m.metadata?.mode || null;
+        const isFfa = isFreeForAllMode(matchMode);
+
+        let result = null;
+        let roundsWon = null;
+        let roundsLost = null;
+        let placement = null;
+        let totalPlayers = null;
+
+        if (isFfa) {
+          const ranked = [...allPlayers].sort((a, b) => {
+            const killDiff = (b.stats?.kills ?? 0) - (a.stats?.kills ?? 0);
+            if (killDiff !== 0) return killDiff;
+            const scoreDiff = (b.stats?.score ?? 0) - (a.stats?.score ?? 0);
+            if (scoreDiff !== 0) return scoreDiff;
+            return (a.stats?.deaths ?? 0) - (b.stats?.deaths ?? 0);
+          });
+          const rankIndex = ranked.findIndex(
+            (p) =>
+              (target?.puuid && p.puuid === target.puuid) ||
+              (p.name?.toLowerCase() === name.toLowerCase() &&
+                p.tag?.toLowerCase() === tag.toLowerCase())
+          );
+          totalPlayers = ranked.length || null;
+          placement = rankIndex >= 0 ? rankIndex + 1 : null;
+          if (placement === 1) {
+            result = 'Victory';
+          } else if (placement !== null) {
+            result = `#${placement}`;
+          }
+        } else {
+          const teamKey = target?.team?.toLowerCase();
+          const teamInfo = teamKey && m.teams ? m.teams[teamKey] : null;
+          roundsWon = teamInfo?.rounds_won ?? null;
+          roundsLost = teamInfo?.rounds_lost ?? null;
+          if (teamInfo) {
+            if (typeof roundsWon === 'number' && typeof roundsLost === 'number' && roundsWon === roundsLost) {
+              result = 'Draw';
+            } else {
+              result = teamInfo.has_won ? 'Victory' : 'Defeat';
+            }
+          }
+        }
+
+        const totalRounds = isFfa
+          ? 0
+          : typeof roundsWon === 'number' && typeof roundsLost === 'number'
             ? roundsWon + roundsLost
             : Array.isArray(m.rounds)
               ? m.rounds.length
@@ -406,16 +498,18 @@ app.get('/api/matches/:name/:tag', async (req, res) => {
         return {
           matchId: m.metadata?.matchid || null,
           map: m.metadata?.map || null,
-          mode: m.metadata?.mode || null,
+          mode: matchMode,
           playedAt: m.metadata?.game_start_patched || null,
           durationSeconds: m.metadata?.game_length ?? null,
           server: m.metadata?.cluster || null,
           agent: target?.character || null,
           agentIcon: target?.assets?.agent?.small || null,
-          stats: computeMatchStats(target, totalRounds),
-          result: teamInfo ? (teamInfo.has_won ? 'Victory' : 'Defeat') : null,
+          stats: computeMatchStats(target, totalRounds, { isFfa }),
+          result,
           roundsWon,
-          roundsLost
+          roundsLost,
+          placement,
+          totalPlayers
         };
       });
 
@@ -424,6 +518,7 @@ app.get('/api/matches/:name/:tag', async (req, res) => {
         provider: 'henrik',
         player: `${name}#${tag}`,
         region: resolvedRegion,
+        filterMode: modeFilter || 'all',
         count: matches.length,
         matches
       });
@@ -451,7 +546,15 @@ app.get('/api/matches/:name/:tag', async (req, res) => {
   } catch (err) {
     return handleUpstreamError(res, err, 'fetch match history');
   }
-});
+}
+
+// Player profile & rank (default and parameterized)
+app.get('/api/player', handlePlayerRequest);
+app.get('/api/player/:name/:tag', handlePlayerRequest);
+
+// Recent matches (default and parameterized)
+app.get('/api/matches', handleMatchesRequest);
+app.get('/api/matches/:name/:tag', handleMatchesRequest);
 
 // 404 fallback
 app.use((req, res) => {
